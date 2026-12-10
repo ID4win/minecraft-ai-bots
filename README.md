@@ -1,5 +1,7 @@
 # GodForge — Bots
 
+(not an A.I vibe code..>)
+
 The AI-driven "fake player" system from **FrontierCore**, the custom core that runs
 **GodForge** (`kitpvp.org`) — a PandaSpigot 1.8.8 / NMS `v1_8_R3` KitPvP network. These bots keep
 the server feeling alive: they look like real players (unique skins, ranks, tab list), **fight**
