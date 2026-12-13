@@ -126,7 +126,8 @@ treated as data — bots only chat and emit 3 fixed intents (accept_1v1 / hold_g
 - **`CombatRecorder.java`** — records fight outcomes/inputs for the gene A/B.
 - **`WorldMirror.java`** — mirrors builds from the primary world to every copy world so all shards
   stay identical.
-- **`BotSkins.java`** — assigns each bot a unique real skin via the public MineSkin API.
+- **`BotSkins.java`** — assigns each bot a unique real skin via the public MineSkin API, cached on
+  disk per bot (keyed by the bot's id) so the roster keeps its looks across restarts.
 
 ---
 
@@ -138,6 +139,22 @@ treated as data — bots only chat and emit 3 fixed intents (accept_1v1 / hold_g
   `plugin.*()` service accessors — which is why it isn't standalone.
 - **Runtime files** (not committed): `bot-brain.json` (learning state), `bot-ai-spend.txt` (budget
   ledger), `bot-ramp.txt` (population ramp), `bot-skins/` (skin cache), `bot-ai-key.txt` (API key).
+
+---
+
+## Updates
+
+**Bot ids now read as normal accounts.** A bot's id is still derived deterministically from its name
+(so a bot is always "itself," and keeps its skin and stats across respawns), but the UUID *version*
+nibble is now forced to 4 (`BotModule.asV4`). Real premium accounts are type-4; the old name-hash ids
+were type-3, which let a client separate bots from real players in the tab list by UUID version
+alone. They now blend in.
+
+Because the skin cache (`bot-skins/`) is keyed by UUID, `BotSkins.loadCache` runs every cached id
+through that same `asV4` as it loads. So the whole existing roster keeps its skins straight through
+the id change — instead of every bot missing its cache at once and the server trying to re-download
+thousands of skins in one burst (which hammers the skin/texture services and spikes tick time). A bot
+and its cached skin always share the exact same key.
 
 ---
 

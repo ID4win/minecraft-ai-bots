@@ -1120,8 +1120,30 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
         return create(name, random.nextLong());
     }
 
+    /**
+     * A stable, name-derived id that still looks like a normal (type-4) account UUID. These are the
+     * same bytes UUID.nameUUIDFromBytes would give, but with the version nibble forced to 4 instead
+     * of 3 - so a client reading the tab list can't separate bots from real Mojang accounts by UUID
+     * version alone. Deterministic per name, so a bot keeps the same id (and its skin and stats)
+     * across respawns.
+     */
+    private static UUID botUuid(String name) {
+        return asV4(UUID.nameUUIDFromBytes(("FrontierBot:" + name).getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /**
+     * Forces a UUID's version nibble to 4, leaving every other bit untouched. Used both to mint bot
+     * ids here and to migrate the on-disk skin cache (BotSkins.loadCache), so a bot and its cached
+     * skin always share the exact same key - no cache miss, no mass skin re-download, no textureless
+     * heads hammering the auth servers. Idempotent: a UUID that is already type-4 comes back unchanged.
+     */
+    static UUID asV4(UUID u) {
+        long msb = (u.getMostSignificantBits() & ~0xF000L) | 0x4000L;
+        return new UUID(msb, u.getLeastSignificantBits());
+    }
+
     private Handle create(String name, long seed) {
-        UUID uuid = UUID.nameUUIDFromBytes(("FrontierBot:" + name).getBytes(StandardCharsets.UTF_8));
+        UUID uuid = botUuid(name);
         Handle h = new Handle(new Bot(uuid, name, seed), new GameProfile(uuid, name));
         h.seed = seed;
         h.ping = 25 + random.nextInt(110);

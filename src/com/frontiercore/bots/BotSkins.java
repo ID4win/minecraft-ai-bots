@@ -89,7 +89,9 @@ final class BotSkins {
             int migrated = 0;
             for (Path file : files) {
                 String filename = file.getFileName().toString();
-                UUID id = UUID.fromString(filename.substring(0, 36));
+                // Migrate each cached assignment to the bot's current (type-4) id, so the live bots
+                // find their existing skins instead of re-downloading the whole roster at once.
+                UUID id = BotModule.asV4(UUID.fromString(filename.substring(0, 36)));
                 Property skin;
                 String key;
                 try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
