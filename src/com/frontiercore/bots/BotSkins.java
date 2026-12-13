@@ -53,8 +53,7 @@ final class BotSkins {
         });
     }
 
-    void apply(GameProfile profile) {
-        UUID id = profile.getId();
+    void apply(UUID id, GameProfile profile) {
         register(id);
         profile.getProperties().removeAll("textures");
         if (usesDefault(id)) return;

@@ -72,6 +72,8 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
         boolean inSpawnNow;
         /** Chunk it was in when the ground around it was last loaded. */
         long loadedChunk = Long.MIN_VALUE;
+        /** Stable, unsalted key for this bot's skin assignment (survives live-id salting). */
+        UUID skinKey;
 
         Handle(Bot brain, GameProfile profile) {
             this.brain = brain;
@@ -126,6 +128,16 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
     private final Map<UUID, org.bukkit.inventory.ItemStack[][]> sparring = new java.util.HashMap<UUID, org.bukkit.inventory.ItemStack[][]>();
     private final Map<UUID, Object[]> combo = new java.util.HashMap<UUID, Object[]>();
 
+    /** Secret, server-only salt mixed into bot id derivation so the ids can't be reproduced off the
+     *  public source. Loaded (or generated) from plugins/FrontierCore/bot-id-salt.txt; empty = unsalted. */
+    private byte[] idSalt = new byte[0];
+
+    /** spreadLevel() batches its config save instead of rewriting config.yml per bot. Writing it per
+     *  bot is an O(n^2) main-thread stall when many bots are new to the levels-spread list (e.g. after
+     *  an id change, when thousands are new at once), which is what tanked TPS on the first salted boot. */
+    private boolean levelsSpreadDirty = false;
+    private long lastSpreadSave = Long.MIN_VALUE;
+
     public BotModule(FrontierCore plugin) {
         this.plugin = plugin;
     }
@@ -144,6 +156,7 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
     public void enable() {
         chat = new BotChat(plugin, this);
         skins = new BotSkins(plugin);
+        idSalt = loadOrCreateSalt(plugin);
         refreshPingSettings();
         // Spigot 1.8.8 stores the ping response's player count in the event itself.
         // Change only that response, not Bukkit's real online-player collection.
@@ -209,6 +222,10 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
     @Override
     public void disable() {
         manualFlush();
+        if (levelsSpreadDirty) {
+            levelsSpreadDirty = false;
+            plugin.saveConfig();   // persist any batched levels-spread entries before shutdown
+        }
         saveRequeue();
         if (recorderTask != null) {
             recorderTask.cancel();
@@ -345,7 +362,7 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
         s.touch();
         done.add(id);
         plugin.getConfig().set("bots.levels-spread", done);
-        plugin.saveConfig();
+        levelsSpreadDirty = true;   // batched (see tick()/disable()); a per-bot saveConfig() here is an O(n^2) main-thread stall
     }
 
     Handle handleByName(String name) {
@@ -1121,36 +1138,76 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
     }
 
     /**
-     * A stable, name-derived id that still looks like a normal (type-4) account UUID. These are the
-     * same bytes UUID.nameUUIDFromBytes would give, but with the version nibble forced to 4 instead
-     * of 3 - so a client reading the tab list can't separate bots from real Mojang accounts by UUID
-     * version alone. Deterministic per name, so a bot keeps the same id (and its skin and stats)
-     * across respawns.
+     * The stable, unsalted key for a bot's persistent skin assignment. Derived from the name only
+     * (never the secret salt), so it matches the on-disk skin cache (bot-skins/) and stays the same
+     * even when the live id is re-salted. Type-4 so a stray lookup still looks like a real account.
      */
     private static UUID botUuid(String name) {
         return asV4(UUID.nameUUIDFromBytes(("FrontierBot:" + name).getBytes(StandardCharsets.UTF_8)));
     }
 
     /**
-     * Forces a UUID's version nibble to 4, leaving every other bit untouched. Used both to mint bot
-     * ids here and to migrate the on-disk skin cache (BotSkins.loadCache), so a bot and its cached
-     * skin always share the exact same key - no cache miss, no mass skin re-download, no textureless
-     * heads hammering the auth servers. Idempotent: a UUID that is already type-4 comes back unchanged.
+     * The id a bot actually wears (profile, entity, tab list, stats). Same name-derived bytes as
+     * {@link #botUuid}, but mixed with a secret server-only salt first, so someone reading the public
+     * bot source still can't reproduce or verify a bot's id from its name. With no salt file it falls
+     * back to the unsalted id. The version nibble is forced to 4 so it can't be told from a real
+     * Mojang account. Deterministic per name (given a fixed salt), so a bot keeps its id across respawns.
+     */
+    private UUID liveUuid(String name) {
+        byte[] base = ("FrontierBot:" + name).getBytes(StandardCharsets.UTF_8);
+        if (idSalt.length == 0) return asV4(UUID.nameUUIDFromBytes(base));
+        byte[] input = new byte[idSalt.length + base.length];
+        System.arraycopy(idSalt, 0, input, 0, idSalt.length);
+        System.arraycopy(base, 0, input, idSalt.length, base.length);
+        return asV4(UUID.nameUUIDFromBytes(input));
+    }
+
+    /**
+     * Forces a UUID's version nibble to 4, leaving every other bit untouched. Keeps both the live id
+     * and the skin-cache key looking like real (type-4) accounts. Idempotent.
      */
     static UUID asV4(UUID u) {
         long msb = (u.getMostSignificantBits() & ~0xF000L) | 0x4000L;
         return new UUID(msb, u.getLeastSignificantBits());
     }
 
+    /**
+     * Loads the server-only id salt from plugins/FrontierCore/bot-id-salt.txt, creating a fresh random
+     * one on first run. Never committed to source control, so bot ids can't be reproduced off the
+     * public bot source. On any error it returns an empty salt (ids stay unsalted for that run).
+     */
+    private static byte[] loadOrCreateSalt(FrontierCore plugin) {
+        File f = new File(plugin.getDataFolder(), "bot-id-salt.txt");
+        try {
+            if (f.isFile()) {
+                String s = new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
+                if (!s.isEmpty()) return java.util.Base64.getDecoder().decode(s);
+            }
+            byte[] salt = new byte[32];
+            new java.security.SecureRandom().nextBytes(salt);
+            plugin.getDataFolder().mkdirs();
+            java.nio.file.Files.write(f.toPath(),
+                    java.util.Base64.getEncoder().encodeToString(salt).getBytes(StandardCharsets.UTF_8));
+            plugin.getLogger().info("[Bots] Generated a new bot-id-salt.txt; bot ids are now salted.");
+            return salt;
+        } catch (Exception ex) {
+            plugin.getLogger().warning("[Bots] bot-id-salt.txt unavailable (" + ex.getMessage()
+                    + "); bot ids will be unsalted this run.");
+            return new byte[0];
+        }
+    }
+
     private Handle create(String name, long seed) {
-        UUID uuid = botUuid(name);
+        UUID uuid = liveUuid(name);
+        UUID skinKey = botUuid(name);
         Handle h = new Handle(new Bot(uuid, name, seed), new GameProfile(uuid, name));
         h.seed = seed;
+        h.skinKey = skinKey;
         h.ping = 25 + random.nextInt(110);
         h.respawnAt = tick + 20 + random.nextInt(1200);
         h.sessionEnd = tick + sessionLength();
         bots.put(uuid, h);
-        skins.register(uuid);
+        skins.register(skinKey);
         return h;
     }
 
@@ -1172,7 +1229,7 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
         }
         MinecraftServer server = ((CraftServer) Bukkit.getServer()).getServer();
         WorldServer world = ((CraftWorld) at.getWorld()).getHandle();
-        skins.apply(h.profile);
+        skins.apply(h.skinKey, h.profile);
         BotEntity e = new BotEntity(server, world, h.profile, h.brain);
         e.setLocation(at.getX(), at.getY(), at.getZ(), at.getYaw(), at.getPitch());
         e.playerInteractManager.setGameMode(net.minecraft.server.v1_8_R3.WorldSettings.EnumGamemode.SURVIVAL);
@@ -1221,6 +1278,11 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
 
     private void tick() {
         tick++;
+        if (levelsSpreadDirty && tick - lastSpreadSave >= 100L) {
+            levelsSpreadDirty = false;
+            lastSpreadSave = tick;
+            plugin.saveConfig();   // flush the batched levels-spread list at most once every ~5s
+        }
         manualTick();
         if (tick % 1200 == 0) {
             lastCombat.values().removeIf(c -> tick - (Long) c[1] > 1200);
@@ -2493,7 +2555,7 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
                 int textured = 0, defaults = 0;
                 for (Handle h : bots.values()) {
                     if (h.entity != null && h.entity.valid && !h.entity.dead) {
-                        if (BotSkins.usesDefault(h.profile.getId())) defaults++;
+                        if (BotSkins.usesDefault(h.skinKey)) defaults++;
                         else if (h.profile.getProperties().containsKey("textures")) textured++;
                     }
                 }

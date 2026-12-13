@@ -138,23 +138,29 @@ treated as data — bots only chat and emit 3 fixed intents (accept_1v1 / hold_g
 - **Integration:** leans on the rest of the core through small interfaces (`Bot.World`) and
   `plugin.*()` service accessors — which is why it isn't standalone.
 - **Runtime files** (not committed): `bot-brain.json` (learning state), `bot-ai-spend.txt` (budget
-  ledger), `bot-ramp.txt` (population ramp), `bot-skins/` (skin cache), `bot-ai-key.txt` (API key).
+  ledger), `bot-ramp.txt` (population ramp), `bot-skins/` (skin cache), `bot-ai-key.txt` (API key),
+  `bot-id-salt.txt` (secret, server-only salt for bot ids).
 
 ---
 
 ## Updates
 
-**Bot ids now read as normal accounts.** A bot's id is still derived deterministically from its name
-(so a bot is always "itself," and keeps its skin and stats across respawns), but the UUID *version*
-nibble is now forced to 4 (`BotModule.asV4`). Real premium accounts are type-4; the old name-hash ids
-were type-3, which let a client separate bots from real players in the tab list by UUID version
-alone. They now blend in.
+**Bot ids read as normal accounts — and can't be reproduced from this source.** A bot's id is derived
+from its name, but (a) the UUID *version* nibble is forced to 4 (`BotModule.asV4`) so it can't be told
+from a real type-4 Mojang account in the tab list, and (b) the name is mixed with a secret, server-only
+salt (`BotModule.liveUuid`, read from `bot-id-salt.txt` — auto-generated on first run, never committed)
+so that even someone reading this code can't compute or verify a bot's id from its name. With no salt
+file it falls back to the plain name-derived id.
 
-Because the skin cache (`bot-skins/`) is keyed by UUID, `BotSkins.loadCache` runs every cached id
-through that same `asV4` as it loads. So the whole existing roster keeps its skins straight through
-the id change — instead of every bot missing its cache at once and the server trying to re-download
-thousands of skins in one burst (which hammers the skin/texture services and spikes tick time). A bot
-and its cached skin always share the exact same key.
+**Skins survive an id change with no re-download.** The skin cache (`bot-skins/`) is keyed by a *stable*
+name-only key (`botUuid`), kept separate from the salted live id — so changing the live id (or the salt)
+never orphans the cache. The whole roster keeps its skins instead of all missing the cache at once and
+re-downloading thousands of skins in a burst (which hammers the texture services and spikes tick time).
+
+**Spreading bot levels no longer stalls the main thread.** The one-time per-bot level/stat spread used
+to rewrite the entire `config.yml` *once per bot* as it recorded progress — fine for a handful, but an
+O(n²) main-thread stall when the whole roster is new at once (e.g. right after an id change). It now
+batches that bookkeeping and saves on a short timer, so spawn-in stays smooth.
 
 ---
 
