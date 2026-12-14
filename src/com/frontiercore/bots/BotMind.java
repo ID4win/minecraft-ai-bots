@@ -336,7 +336,7 @@ final class BotMind {
     private List<String> talkNotes = new ArrayList<String>();
 
     private static final String STUDY_SYSTEM = String.join(String.valueOf((char) 10),
-            "You study real public chat from a Minecraft 1.8 KitPvP server (GodForged) so the server's bot players can learn",
+            "You study real public chat from a Minecraft 1.8 KitPvP server so the server's bot players can learn",
             "to talk and react like these players. From the chat lines given:",
             "- slang: slang, abbreviations and in-jokes these players use, with what they mean here (skip common words).",
             "- tones: notable lines classified by tone (sarcastic, joking, friendly, positive, negative, frustrated, toxic, trolling,",
@@ -567,7 +567,7 @@ final class BotMind {
     }
 
     private static final String PACK_SYSTEM = String.join(String.valueOf((char) 10),
-            "You write a few lines of public Minecraft game chat for AI-controlled players on GodForged KitPvP (IP kitpvp.org),",
+            "You write a few lines of public Minecraft game chat for AI-controlled players on a 1.8 KitPvP server,",
             "a 1.8 KitPvP server with Avatar bending (water, fire, earth, air), a Forge for custom-enchanted blades, slime launch pads,",
             "levels to 80 and prestige, bounties on killstreaks, and a Greek-themed pit. Write what these players would plausibly type",
             "in the next minute, reacting to what just happened and to each other, like a real busy server's chat.",
@@ -1246,7 +1246,7 @@ final class BotMind {
             JsonObject c = changes.get(k);
             out.add("&8» &f" + c.get("title").getAsString() + " &7- " + c.get("why").getAsString());
         }
-        out.add("&7Full history: &ekitpvp.org/admin &7(Bot brain)");
+        out.add("&7Full history in the admin panel &7(Bot brain)");
         return out;
     }
 

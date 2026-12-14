@@ -893,7 +893,7 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
         return Math.max(0, (int) Math.round(pop * share * drift));
     }
 
-    /** How many can be in GodForge at once (people + bots): the population target. */
+    /** How many can be in the game server at once (people + bots): the population target. */
     public int capacity() {
         return rotatePopulation ? populationTarget : Math.max(bots.size(), 1);
     }

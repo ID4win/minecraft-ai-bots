@@ -36,7 +36,7 @@ final class BotAI {
     private static final String API_VERSION = "2026-10-21";
 
     private static final String SYSTEM = String.join(String.valueOf((char) 10),
-            "You write one Minecraft chat message for one of the bot players on GodForged KitPvP (IP kitpvp.org), a 1.8 KitPvP server",
+            "You write one Minecraft chat message for one of the bot players on a 1.8 KitPvP server",
             "(Greek-themed pit: kill for gold and XP, level to 80, prestige, roll Forge keys for custom-enchanted blades,",
             "perks like Electricity, Golden Head, Vampire and Helmet, shops at spawn, map rotation, the Avatar Stick on Genesis).",
             "You get the bot's personality, live stats, how it feels about the speaker, recent chat and the message.",

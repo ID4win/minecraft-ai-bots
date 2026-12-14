@@ -438,7 +438,7 @@ final class BotChat {
             {"how do u get gold", "gold", "kills and assists, bounties pay a lot", "kill people"},
             {"whats a bounty", "bounty", "if someone gets a streak u get extra gold for killing them", "free gold"},
             {"how do u bend", "bend", "type /bending, pick water fire earth or air, use the stick out in the biomes not the pit", "figure it out"},
-            {"what does the avatar stick do", "avatar stick", "golden stick, all 4 elements, comes with godforged or 5400 points", "u cant afford it"},
+            {"what does the avatar stick do", "avatar stick", "golden stick, all 4 elements, comes with the top rank or 5400 points", "u cant afford it"},
             {"how do i send points", "send points", "/points send name amount", "earn ur own"},
     };
     private static final String[] DM_GREET = {"yo", "hey", "sup", "hi", "wsg", "hey whats up"};
