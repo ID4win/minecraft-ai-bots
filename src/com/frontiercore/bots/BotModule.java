@@ -107,6 +107,21 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
     private volatile int liveForPing;
     private boolean rotatePopulation;
     private int populationTarget;
+    // --- Population safety net ---------------------------------------------------------------------
+    // Two-stage protection against the roster bleeding out: (1) the admit/shed logic below never lets
+    // overload shedding drain the population past a floor, and re-admits aggressively while low, so it
+    // self-stabilises; (2) a watchdog that, if the live count still sits far below target for too long,
+    // forces a refill burst and - only if that fails - fires a graceful restart.
+    /** Wall-clock ms when this module first sampled, for the post-(re)start grace period. */
+    private long populationBootMs;
+    /** Tick the live count first fell below the net trip fraction; 0 while healthy. */
+    private long netLowSince;
+    /** Until this tick, force an aggressive refill: admit regardless of tick time, no overload shedding. */
+    private long forceRefillUntil;
+    /** Tick of the last self-heal burst, so bursts don't stack. */
+    private long lastSelfHeal;
+    /** True once a restart has fired for the current low episode (fires once per episode). */
+    private boolean netRestartFired;
     // Daily-growing bot ramp (stress test): +ramp-min..ramp-max per ET day up to a cap. Off by default.
     private int rampLevel;
     private java.time.LocalDate rampDay;
@@ -854,7 +869,65 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
         sampleMinute = minute;
         int humans = 0;
         for (Player p : Bukkit.getOnlinePlayers()) if (!isBot(p.getUniqueId())) humans++;
-        PopulationProfile.record(plugin.getDataFolder(), plugin.getLogger(), now, humans, live(), populationTarget);
+        int liveNow = live();
+        PopulationProfile.record(plugin.getDataFolder(), plugin.getLogger(), now, humans, liveNow, populationTarget);
+        populationWatchdog(liveNow, now);
+    }
+
+    /**
+     * Runs once a minute. If the live bot count sits far below target for too long - something the
+     * self-stabilising admit/shed logic should normally prevent - it escalates: first a forced refill
+     * burst (self-heal), then, only if that doesn't bring it back, a graceful restart (the net).
+     */
+    private void populationWatchdog(int liveNow, long now) {
+        if (populationBootMs == 0L) populationBootMs = now;
+        if (!netEnabled() || populationTarget <= 0) {
+            netLowSince = 0;
+            netRestartFired = false;
+            return;
+        }
+        // Grace after a (re)start while the roster fills, so the net never trips on a fresh boot.
+        if (now - populationBootMs < netBootGraceMin() * 60_000L) {
+            netLowSince = 0;
+            netRestartFired = false;
+            return;
+        }
+        boolean low = liveNow < populationTarget * netTripFrac();
+        if (!low) {
+            if (netLowSince != 0) {
+                plugin.getLogger().info("[Population] Recovered: " + liveNow + "/" + populationTarget + " bots online.");
+            }
+            netLowSince = 0;
+            netRestartFired = false;
+            return;
+        }
+        if (netLowSince == 0L) netLowSince = tick;
+        long lowMin = (tick - netLowSince) / 1200L;   // ~1200 ticks per minute
+        // Stage 1 - self-heal: force the roster back up (admit through lag, suspend shedding) for a minute.
+        if (lowMin >= netHealAfterMin() && tick - lastSelfHeal >= 1200L) {
+            lastSelfHeal = tick;
+            forceRefillUntil = tick + 1200L;
+            plugin.getLogger().warning("[Population] Low (" + liveNow + "/" + populationTarget + ") for "
+                    + lowMin + " min - self-healing: forcing the roster back up.");
+            if (plugin.alerts() != null) {
+                plugin.alerts().factionEvent("Population self-heal",
+                        "Bots at " + liveNow + "/" + populationTarget + " for " + lowMin + " min - forcing a refill.");
+            }
+        }
+        // Stage 2 - the net: a graceful restart, but only if self-heal hasn't recovered it.
+        if (netRestartEscalation() && !netRestartFired && lowMin >= netRestartAfterMin()) {
+            netRestartFired = true;
+            plugin.getLogger().severe("[Population] Still low (" + liveNow + "/" + populationTarget + ") after "
+                    + lowMin + " min despite self-heal - firing a safety restart.");
+            if (plugin.alerts() != null) {
+                plugin.alerts().factionEvent("Population safety restart",
+                        "Bots stuck at " + liveNow + "/" + populationTarget + " for " + lowMin + " min - restarting the server.");
+            }
+            if (!com.frontiercore.kitpvp.RestartCountdown.closingSoon && plugin.kitpvp() != null
+                    && plugin.kitpvp().restartCountdown() != null) {
+                plugin.kitpvp().restartCountdown().begin(30, "population safeguard");
+            }
+        }
     }
 
     // ---- Join queue (bots log in only when the proxy's queue admits them) ------------------------
@@ -1346,11 +1419,18 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
                 admissionBudget = Math.min(wave, deficit);
             }
             double mspt = msPerTick();
-            if (mspt > admitBelowMs()) {
+            boolean recovering = populationTarget > 0 && admitted < populationTarget * recoverFrac();
+            boolean forcing = tick <= forceRefillUntil;
+            // While recovering (or in a self-heal burst) keep admitting through moderate lag so the roster
+            // can climb back; only hard-close the gate once we're near target and genuinely busy.
+            double admitCeil = forcing ? Double.MAX_VALUE : (recovering ? shedAboveMs() : admitBelowMs());
+            if (mspt > admitCeil) {
                 admissionBudget = 0;   // the server is busy: nobody new logs in until it's comfortable again
             }
-            if (mspt > shedAboveMs()) {
-                shed(3);               // overloaded: a few log off normally, so the tick time comes back down
+            // Overload shedding must never drain the population below the recovery floor - a lag spike that
+            // bleeds the roster toward zero can't refill (the deadlock). Trim only when comfortably above it.
+            if (mspt > shedAboveMs() && !forcing && !recovering) {
+                shed(3);               // overloaded and still well-stocked: a few log off so the tick time comes back down
             }
         }
         for (Handle h : bots.values()) {
@@ -2247,6 +2327,42 @@ public final class BotModule implements CoreModule, Listener, CommandExecutor, T
     /** Above this average tick time a few bots log off each second until it's back under. */
     private double shedAboveMs() {
         return plugin.getConfig().getDouble("bots.population.shed-above-ms", 55);
+    }
+
+    /** Below this fraction of target the roster is "recovering": overload shedding stops and the admit
+     *  gate opens wider so it climbs back instead of bleeding out. */
+    private double recoverFrac() {
+        return Math.max(0.0, Math.min(1.0, plugin.getConfig().getDouble("bots.population.recover-frac", 0.75)));
+    }
+
+    /** Master switch for the population safety net (self-heal + restart). */
+    private boolean netEnabled() {
+        return plugin.getConfig().getBoolean("bots.population.net.enabled", true);
+    }
+
+    /** The net trips when the live count sits below this fraction of target. */
+    private double netTripFrac() {
+        return Math.max(0.0, Math.min(1.0, plugin.getConfig().getDouble("bots.population.net.trip-frac", 0.55)));
+    }
+
+    /** Minutes after a (re)start before the net may judge the population (lets the roster fill first). */
+    private int netBootGraceMin() {
+        return Math.max(1, plugin.getConfig().getInt("bots.population.net.boot-grace-min", 15));
+    }
+
+    /** Minutes the count must stay low before a self-heal burst fires. */
+    private int netHealAfterMin() {
+        return Math.max(1, plugin.getConfig().getInt("bots.population.net.self-heal-after-min", 4));
+    }
+
+    /** Minutes the count must stay low before the net escalates to a restart. */
+    private int netRestartAfterMin() {
+        return Math.max(2, plugin.getConfig().getInt("bots.population.net.restart-after-min", 10));
+    }
+
+    /** Whether the net may escalate to a restart when self-heal doesn't recover it. */
+    private boolean netRestartEscalation() {
+        return plugin.getConfig().getBoolean("bots.population.net.restart-escalation", true);
     }
 
     /** Average time of the last 100 server ticks, in milliseconds. */

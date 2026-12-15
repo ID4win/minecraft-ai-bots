@@ -61,6 +61,33 @@ Not TPS, but the same back-off philosophy applied to the other finite resources:
 - **Chat** is rate-limited server-wide and de-duplicated, so the bot layer can never flood the chat
   box no matter how many bots are online.
 
+## 8. A floor under the population: self-heal, then a safety net
+
+Shedding under load (section 1) protects TPS, but on its own it has a failure mode: if a long uptime
+lets baseline tick time creep up, the shed can run faster than logins refill and the roster **bleeds
+toward zero and then can't climb back** — the gate that admits new bots stays shut precisely because
+the server is busy. A deadlock that empties a populated server.
+
+Three things keep that from happening:
+
+- **A shed floor.** Overload shedding is suppressed once the roster is already below a fraction of
+  target (`recover-frac`). Below the floor the problem isn't surplus bots, so trimming them only makes
+  it worse — the shed stands down.
+- **Recovery admits through lag.** While below target the admit gate opens wider (it tolerates a higher
+  tick time) so the roster can actually climb back, instead of being locked out by the very busyness it
+  is trying to recover from.
+- **A watchdog, as a true last resort.** Once a minute it compares the live count to target. If the
+  count sits far below target for several minutes — something the two rules above should normally
+  prevent — it first forces a refill burst (**self-heal**: admit hard, don't shed, for a minute), and
+  only if that still doesn't recover it does it fall back to a **graceful restart** (announced
+  countdown, players parked in the lobby, save, stop — the host brings the server back and the queue
+  refills). A boot-grace window means it never trips while a fresh server is still filling.
+
+The ordering matters: cheapest, least-disruptive fix first (let it self-correct), then a forced heal,
+then — only when the box genuinely can't hold the target — the big hammer. A restart that fires on its
+own is also a signal: it means the target is set higher than the hardware is sustaining, and the right
+response is to lower the target, not to lean on the net.
+
 ## The through-line
 
 Every one of these is the same move: **put a governor between a cheap-looking per-item action and the
